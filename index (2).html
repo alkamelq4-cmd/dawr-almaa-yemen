@@ -1,0 +1,97 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>دَور الماء</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.6 system-ui,Tahoma,sans-serif;max-width:600px;margin:auto;padding:14px}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:9px;margin:4px 0;border-radius:8px}
+button{background:#0b6e8f;color:#fff;border:0}
+.card{border:1px solid #8886;border-radius:10px;padding:10px;margin:8px 0}
+</style></head><body>
+<h1>دَور الماء 💧</h1><p id="msg"></p><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ضع هنا قيم مشروعك من Supabase (مفتاح anon العام فقط، لا تضع service_role أبداً)
+const SUPABASE_URL = 'https://jjmranybicjzerwrihbb.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_nUxTf9W11BYyuPMjCtaRag_A4LK84N6';
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t || '';
+const esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const names = {waiting:'منتظر', assigned:'مع السائق', delivered:'تم التسليم', cancelled:'ملغي'};
+let me = null;
+
+async function call(fn, args) {
+  const {error} = await db.rpc(fn, args);
+  say(error ? error.message : 'تم ✅');
+  render();
+}
+function loginScreen() {
+  $('app').innerHTML = `<input id="email" type="email" placeholder="البريد"><input id="pass" type="password" placeholder="كلمة السر">
+  <button id="in">دخول</button><hr><p>حساب جديد: املأ البريد وكلمة السر وهذه الحقول</p>
+  <input id="name" placeholder="الاسم"><input id="district" placeholder="الحي"><input id="phone" type="tel" placeholder="رقم الجوال">
+  <button id="up">إنشاء حساب</button>`;
+  const creds = () => ({email: $('email').value.trim(), password: $('pass').value});
+  $('in').onclick = async () => {
+    const {error} = await db.auth.signInWithPassword(creds());
+    say(error && error.message); if (!error) render();
+  };
+  $('up').onclick = async () => {
+    const data = {name: $('name').value.trim(), district: $('district').value.trim(), phone: $('phone').value.trim()};
+    if (!data.name || !data.district || !data.phone) return say('أكمل الاسم والحي والجوال');
+    const {error} = await db.auth.signUp({...creds(), options: {data}});
+    say(error ? error.message : 'تم إنشاء الحساب'); if (!error) render();
+  };
+}
+function card(r, turn) {
+  const left = r.price - r.paid, staff = me.role !== 'family';
+  let h = `<div class="card"><b>#${r.id} ${esc(r.family)}</b> - ${esc(r.district)} ${r.urgent ? '🔴 مستعجل' : ''}
+  <div>${names[r.status]}${turn ? ' | دورك رقم ' + turn : ''} | السعر ${r.price} | المتبقي ${left}</div>`;
+  if (staff) h += `<a href="tel:${esc(r.phone)}">${esc(r.phone)}</a>`;
+  if (staff && r.status === 'assigned') h += `<button data-do="deliver" data-id="${r.id}">تم التسليم</button>`;
+  if (staff && r.status === 'delivered' && left > 0)
+    h += `<input id="a${r.id}" type="number" placeholder="المبلغ"><button data-do="pay" data-id="${r.id}">سجّل دفعة</button>`;
+  if ((me.role === 'family' && r.status === 'waiting') || (me.role === 'coordinator' && ['waiting','assigned'].includes(r.status)))
+    h += `<button data-do="cancel_request" data-id="${r.id}">إلغاء</button>`;
+  return h + '</div>';
+}
+async function render() {
+  const {data: {session}} = await db.auth.getSession();
+  if (!session) return loginScreen();
+  const [p, q, t] = await Promise.all([
+    db.from('profiles').select('*'),
+    db.rpc('my_queue'),
+    // الطلبات المفتوحة والديون فقط تظهر
+    db.from('requests').select('*').neq('status', 'cancelled').order('id', {ascending: false}).limit(500)]);
+  if (p.error || q.error || t.error) return say('تعذر تحميل البيانات');
+  me = p.data.find(x => x.id === session.user.id);
+  const turn = Object.fromEntries(q.data.map(x => [x.request_id, x.turn]));
+  const list = t.data.filter(r => r.status !== 'delivered' || r.price > r.paid)
+    .sort((a, b) => (turn[a.id] || 0) - (turn[b.id] || 0));
+  let h = `<p>${esc(me.name)} (${me.role})</p><button id="refresh">تحديث</button>`;
+  if (me.role === 'family')
+    h += `<label><input id="urgent" type="checkbox" style="width:auto"> مستعجل</label><button id="new">اطلب وايت</button>`;
+  if (me.role === 'coordinator') {
+    const drivers = p.data.filter(x => x.role === 'driver');
+    h += `<div class="card"><b>أسند صاحب الدور</b><select id="driver">${drivers.map(d => `<option value="${d.id}">${esc(d.name)} - ${esc(d.district)}</option>`).join('')}</select>
+    <input id="price" type="number" placeholder="السعر"><button id="assign">إسناد</button></div>`;
+  }
+  h += list.map(r => card(r, turn[r.id])).join('') || '<p>لا توجد طلبات.</p>';
+  if (me.role === 'coordinator')
+    h += '<h2>المستخدمون</h2>' + p.data.filter(x => x.id !== me.id).map(x =>
+      `<div class="card">${esc(x.name)} - ${esc(x.phone)}<button data-user="${x.id}" data-role="${x.role === 'driver' ? 'family' : 'driver'}">${x.role === 'driver' ? 'إرجاعه أسرة' : 'اجعله سائقاً'}</button></div>`).join('');
+  $('app').innerHTML = h + '<button id="out">خروج</button>';
+  $('refresh').onclick = render;
+  $('out').onclick = async () => { await db.auth.signOut(); render(); };
+  if ($('new')) $('new').onclick = () => call('new_request', {p_urgent: $('urgent').checked});
+  if ($('assign')) $('assign').onclick = () => call('assign_next', {p_driver: $('driver').value || null, p_price: Number($('price').value)});
+}
+$('app').addEventListener('click', e => {
+  const {do: fn, id, user, role} = e.target.dataset;
+  if (user) return call('set_role', {p_user: user, p_role: role});
+  if (!fn) return;
+  const args = {p_id: Number(id)};
+  if (fn === 'pay') args.p_amount = Number($('a' + id).value);
+  call(fn, args);
+});
+render();
+</script></body></html>
